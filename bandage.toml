@@ -1,5 +1,5 @@
 # Bandage configuration for blood-http-cache.
-public_packages = ["http_cache", "http_cache_disk", "url_pattern", "web_charset"]
+public_packages = ["http_cache", "http_cache_disk", "url_pattern", "web_charset", "web_encoding"]
 
 [rules]
 unused-variant = "error"

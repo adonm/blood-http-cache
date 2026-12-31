@@ -1,0 +1,276 @@
+namespace web_encoding
+
+test "WHATWG label resolution, canonical names, document labels, and Content-Type charset" {
+    // Standard TextDecoder label resolution (case/whitespace insensitive)
+    assert resolve_whatwg_encoding_label("utf-8") == .Some("utf-8")
+    assert resolve_whatwg_encoding_label("  UTF8 \t\n") == .Some("utf-8")
+    assert resolve_whatwg_encoding_label("latin1") == .Some("windows-1252")
+    assert resolve_whatwg_encoding_label("ISO-8859-1") == .Some("windows-1252")
+    assert resolve_whatwg_encoding_label("Shift_JIS") == .Some("shift_jis")
+    assert resolve_whatwg_encoding_label("ms932") == .Some("shift_jis")
+    assert resolve_whatwg_encoding_label("csiso2022jp") == .Some("iso-2022-jp")
+    assert resolve_whatwg_encoding_label("gb2312") == .Some("gbk")
+    assert resolve_whatwg_encoding_label("gb18030") == .Some("gb18030")
+    assert resolve_whatwg_encoding_label("big5-hkscs") == .Some("big5")
+    assert resolve_whatwg_encoding_label("utf-16") == .Some("utf-16le")
+    assert resolve_whatwg_encoding_label("utf-16be") == .Some("utf-16be")
+    assert resolve_whatwg_encoding_label("x-user-defined") == .Some("x-user-defined")
+
+    // Replacement labels are rejected by TextDecoder label lookup, accepted by *_all
+    assert resolve_whatwg_encoding_label("hz-gb-2312") == .None
+    assert resolve_whatwg_encoding_label("iso-2022-kr") == .None
+    assert resolve_whatwg_encoding_label_all("hz-gb-2312") == .Some("replacement")
+    assert resolve_whatwg_encoding_label_all("iso-2022-cn") == .Some("replacement")
+    assert resolve_whatwg_encoding_label_all("nonsense") == .None
+
+    // Canonical display names
+    assert canonical_encoding_name("utf-8") == "UTF-8"
+    assert canonical_encoding_name("windows-1252") == "windows-1252"
+    assert canonical_encoding_name("shift_jis") == "Shift_JIS"
+    assert canonical_encoding_name("iso-8859-8-i") == "ISO-8859-8-I"
+    assert canonical_encoding_name("gbk") == "GBK"
+    assert canonical_encoding_name("gb18030") == "gb18030"
+    assert canonical_encoding_name("big5") == "Big5"
+    assert canonical_encoding_name("utf-16be") == "UTF-16BE"
+
+    // HTML document encoding rules (UTF-16 -> UTF-8, x-user-defined -> windows-1252)
+    assert resolve_document_encoding_label("utf-16") == .Some("UTF-8")
+    assert resolve_document_encoding_label("UTF-16BE") == .Some("UTF-8")
+    assert resolve_document_encoding_label("x-user-defined") == .Some("windows-1252")
+    assert resolve_document_encoding_label("hz-gb-2312") == .Some("replacement")
+    assert resolve_document_encoding_label("latin1") == .Some("windows-1252")
+    assert resolve_document_encoding_label("unknown-enc") == .None
+
+    // Content-Type charset extraction
+    assert extract_charset_from_content_type("text/html; charset=UTF-8") == .Some("UTF-8")
+    assert extract_charset_from_content_type("text/html; charset=\"windows-1252\"; foo=bar") == .Some("windows-1252")
+    assert extract_charset_from_content_type("text/html; charset='Shift_JIS'") == .Some("Shift_JIS")
+    assert extract_charset_from_content_type("text/html") == .None
+}
+
+test "streaming UTF-8: split multi-byte sequences, BOM handling, and fatal errors" {
+    // Split UTF-8 BOM + split 4-byte emoji (😀 = F0 9F 98 80) across streaming chunks
+    let p1: Vec<u8> = []
+    let opts_s1 = StreamOptions { fatal: false, stream: true, ignore_bom: false, bom_seen: false }
+    let (s1, bom1) = decode_utf8_stream([0xEFu8, 0xBBu8], opts_s1, mut p1) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s1 == ""
+    assert !bom1
+    assert p1 == [0xEFu8, 0xBBu8]
+
+    let chunk2: Vec<u8> = [0xEFu8, 0xBBu8, 0xBFu8, 'H', 'i', 0xF0u8, 0x9Fu8]
+    let p2: Vec<u8> = []
+    let opts_s2 = StreamOptions { fatal: false, stream: true, ignore_bom: false, bom_seen: bom1 }
+    let (s2, bom2) = decode_utf8_stream(chunk2, opts_s2, mut p2) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s2 == "Hi"
+    assert bom2
+    assert p2 == [0xF0u8, 0x9Fu8]
+
+    let chunk3: Vec<u8> = [0xF0u8, 0x9Fu8, 0x98u8, 0x80u8, '!']
+    let p3: Vec<u8> = []
+    let opts_s3 = StreamOptions { fatal: false, stream: false, ignore_bom: false, bom_seen: bom2 }
+    let (s3, bom3) = decode_utf8_stream(chunk3, opts_s3, mut p3) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s3 == "😀!"
+    assert bom3
+    assert p3.is_empty()
+
+    // ignore_bom preserves U+FEFF
+    let p_ign: Vec<u8> = []
+    let opts_ign = StreamOptions { fatal: false, stream: false, ignore_bom: true, bom_seen: false }
+    let (s_ign, _) = decode_utf8_stream([0xEFu8, 0xBBu8, 0xBFu8, 'A'], opts_ign, mut p_ign) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s_ign == "\u{FEFF}A"
+
+    // Non-fatal invalid byte emits U+FFFD; fatal returns DecodeError.Fatal
+    let p_nf: Vec<u8> = []
+    let (s_nf, _) = decode_utf8_stream([0xFFu8, 'x'], StreamOptions.default(), mut p_nf) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s_nf == "\u{FFFD}x"
+
+    let p_f: Vec<u8> = []
+    let opts_f = StreamOptions { fatal: true, stream: false, ignore_bom: false, bom_seen: false }
+    let fatal_res: Result<(str, bool), DecodeError> = try {
+        decode_utf8_stream([0xC0u8, 0xAFu8], opts_f, mut p_f)?
+    }
+    assert fatal_res.is_err()
+}
+
+test "streaming UTF-16LE and UTF-16BE: split surrogate pairs, BOM, doc bytes, and fatal errors" {
+    // UTF-16LE BOM + 'A' + high surrogate of 😀 (D83D) split from low surrogate (DE00) + odd byte
+    let p1: Vec<u8> = []
+    let opts_s1 = StreamOptions { fatal: false, stream: true, ignore_bom: false, bom_seen: false }
+    let (s1, bom1) = decode_utf16_stream([0xFFu8, 0xFEu8, 0x41u8, 0x00u8, 0x3Du8, 0xD8u8, 0x00u8], false, opts_s1, mut p1) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s1 == "A"
+    assert bom1
+    assert p1 == [0x3Du8, 0xD8u8, 0x00u8]
+
+    let chunk2: Vec<u8> = [0x3Du8, 0xD8u8, 0x00u8, 0xDEu8]
+    let p2: Vec<u8> = []
+    let opts_s2 = StreamOptions { fatal: false, stream: false, ignore_bom: false, bom_seen: bom1 }
+    let (s2, _) = decode_utf16_stream(chunk2, false, opts_s2, mut p2) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s2 == "😀"
+    assert p2.is_empty()
+
+    // UTF-16BE BOM + '€' (20 AC)
+    let p_be: Vec<u8> = []
+    let (s_be, bom_be) = decode_utf16_stream([0xFEu8, 0xFFu8, 0x20u8, 0xACu8], true, StreamOptions.default(), mut p_be) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert s_be == "€"
+    assert bom_be
+
+    // Fatal lone trailing surrogate
+    let p_bad: Vec<u8> = []
+    let opts_f = StreamOptions { fatal: true, stream: false, ignore_bom: false, bom_seen: false }
+    let bad_res: Result<(str, bool), DecodeError> = try {
+        decode_utf16_stream([0x00u8, 0xDCu8], false, opts_f, mut p_bad)?
+    }
+    assert bad_res.is_err()
+
+    // decode_utf16_doc_bytes skips 2-byte BOM and handles surrogate pairs
+    let doc_be = decode_utf16_doc_bytes([0xFEu8, 0xFFu8, 0x00u8, 0x48u8, 0xD8u8, 0x3Du8, 0xDEu8, 0x00u8], true)
+    assert doc_be == "H😀"
+    let doc_le = decode_utf16_doc_bytes([0xFFu8, 0xFEu8, 0x49u8, 0x00u8, 0xFFu8], false)
+    assert doc_le == "I\u{FFFD}"
+}
+
+test "single-byte encodings, Windows-1252, and x-user-defined" {
+    assert is_single_byte_encoding("windows-1252")
+    assert is_single_byte_encoding("iso-8859-15")
+    assert is_single_byte_encoding("x-user-defined")
+    assert !is_single_byte_encoding("utf-8")
+    assert !is_single_byte_encoding("gb18030")
+
+    assert decode_windows_1252_byte(0x80u8) == 0x20ACu32
+    assert decode_windows_1252_byte(0x93u8) == 0x201Cu32
+    assert decode_single_byte_char("iso-8859-15", 0xA4u8) == .Some(0x20ACu32)
+    assert decode_single_byte_char("windows-1251", 0xC0u8) == .Some(0x0410u32)
+    assert decode_single_byte_char("x-user-defined", 0x80u8) == .Some(0xF780u32)
+    // Unmapped byte in windows-1257 (0xA1)
+    assert decode_single_byte_char("windows-1257", 0xA1u8) == .None
+
+    let p: Vec<u8> = []
+    let (w1252, _) = decode_stream("windows-1252", [0x63u8, 0x61u8, 0x66u8, 0xE9u8, 0x20u8, 0x80u8], StreamOptions.default(), mut p) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert w1252 == "café €"
+
+    let fatal_unmapped: Result<str, DecodeError> = try {
+        decode_single_byte_stream("windows-1257", [0xA1u8], true)?
+    }
+    assert fatal_unmapped.is_err()
+}
+
+test "Big5, Shift_JIS, ISO-2022-JP, and GB18030 streaming decoders" {
+    let opts_stream = StreamOptions { fatal: false, stream: true, ignore_bom: false, bom_seen: false }
+    let opts_final = StreamOptions.default()
+
+    // Big5: ASCII + invalid trail byte reprocesses ASCII byte
+    let p_b5: Vec<u8> = []
+    let b5 = decode_big5_stream([0x81u8, 0x41u8, 'Z'], opts_final, mut p_b5) catch {
+        _ => { assert false; "" }
+    }
+    assert b5 == "\u{FFFD}AZ"
+
+    let p_b5_s: Vec<u8> = []
+    let b5_s = decode_big5_stream([0x41u8, 0xA1u8], opts_stream, mut p_b5_s) catch {
+        _ => { assert false; "" }
+    }
+    assert b5_s == "A"
+    assert p_b5_s == [0xA1u8]
+
+    // Shift_JIS: halfwidth katakana + 'あ' (0x82 0xA0) split across chunks + '水' (0x90 0x85)
+    let p_sj1: Vec<u8> = []
+    let sj1 = decode_shift_jis_stream([0xA1u8, 0x82u8], opts_stream, mut p_sj1) catch {
+        _ => { assert false; "" }
+    }
+    assert sj1 == "｡"
+    assert p_sj1 == [0x82u8]
+
+    let p_sj2: Vec<u8> = []
+    let sj2 = decode_shift_jis_stream([0x82u8, 0xA0u8, 0x90u8, 0x85u8], opts_final, mut p_sj2) catch {
+        _ => { assert false; "" }
+    }
+    assert sj2 == "あ水"
+
+    // ISO-2022-JP stateful streaming across escape sequences:
+    // ESC ( J -> Roman ('\' -> ¥, '~' -> ‾), ESC $ B -> JIS X 0208 (0x24 0x33 -> ptr 300 = あ), ESC ( B -> ASCII
+    let cursor = Iso2022JpCursor.initial()
+    let iso1 = decode_iso_2022_jp_stream(mut cursor, [0x41u8, 0x1Bu8, 0x28u8, 0x4Au8, 0x5Cu8, 0x7Eu8, 0x1Bu8, 0x24u8], opts_stream) catch {
+        _ => { assert false; "" }
+    }
+    assert iso1 == "A¥‾"
+    let iso2 = decode_iso_2022_jp_stream(mut cursor, [0x42u8, 0x24u8, 0x33u8, 0x1Bu8, 0x28u8, 0x42u8, 0x42u8], opts_final) catch {
+        _ => { assert false; "" }
+    }
+    assert iso2 == "あB"
+    assert cursor == Iso2022JpCursor.initial()
+
+    // GB18030: 0x80 -> €, 2-byte (0x81 0x40 -> ptr 0 = U+4E02 丂), 4-byte split across chunks (81 30 81 30 -> ptr 0 = U+0080)
+    let p_gb1: Vec<u8> = []
+    let gb1 = decode_gb18030_stream([0x80u8, 0x81u8, 0x40u8, 0x81u8, 0x30u8], opts_stream, mut p_gb1) catch {
+        _ => { assert false; "" }
+    }
+    assert gb1 == "€丂"
+    assert p_gb1 == [0x81u8, 0x30u8]
+
+    let p_gb2: Vec<u8> = []
+    let gb2 = decode_gb18030_stream([0x81u8, 0x30u8, 0x81u8, 0x30u8], opts_final, mut p_gb2) catch {
+        _ => { assert false; "" }
+    }
+    assert gb2 == "\u{0080}"
+
+    // Replacement encoding in unified decode_stream
+    let p_rep: Vec<u8> = []
+    let (rep_out, _) = decode_stream("replacement", [0x41u8, 0x42u8], opts_final, mut p_rep) catch {
+        _ => { assert false; ("", false) }
+    }
+    assert rep_out == "\u{FFFD}"
+}
+
+test "legacy URL query percent-encoders and scalar helpers" {
+    assert utf8_encoded_len(0x41u32) == 1
+    assert utf8_encoded_len(0x00E9u32) == 2
+    assert utf8_encoded_len(0x20ACu32) == 3
+    assert utf8_encoded_len(0x1F600u32) == 4
+
+    let (cp_emoji, consumed) = utf16_next_scalar([0xD83Du16, 0xDE00u16], 0)
+    assert cp_emoji == 0x1F600u32
+    assert consumed == 2
+    let (cp_lone, consumed_lone) = utf16_next_scalar([0xD83Du16], 0)
+    assert cp_lone == 0xFFFDu32
+    assert consumed_lone == 1
+
+    // Special vs non-special query percent encoding (single quote 0x27)
+    assert url_query_percent_encode_byte(0x27u8, true) == "%27"
+    assert url_query_percent_encode_byte(0x27u8, false) == "'"
+
+    // GBK vs GB18030
+    assert url_encode_query_gbk([0x20ACu32], true) == "%80"
+    assert url_encode_query_gb18030([0x4E02u32], true) == "%81@"
+    assert url_encode_query_gb18030([0x0080u32], true) == "%810%810"
+    assert url_encode_query_gbk([0x0080u32], true) == "%26%23128%3B"
+
+    // Big5
+    assert url_encode_query_big5([0x41u32, 0x4E00u32, 0x00E9u32], true) == "A%A4@%26%23233%3B"
+
+    // ISO-2022-JP: Roman stays in Roman for 'A', switches back to ASCII for '\'
+    assert url_encode_query_iso2022([0x00A5u32, 0x41u32], true) == "%1B(J\\A%1B(B"
+    assert url_encode_query_iso2022([0x00A5u32, 0x5Cu32], true) == "%1B(J\\%1B(B\\"
+    assert url_encode_query_iso2022([0x4F69u32], true) == "%1B$$BPP%1B(B"
+
+    // Dispatch helper
+    assert url_encode_query_codepoints([0x4E00u32], "big5", true) == .Some("%A4@")
+    assert url_encode_query_codepoints([0x41u32], "utf-8", true) == .None
+}

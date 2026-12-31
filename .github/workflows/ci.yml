@@ -85,7 +85,7 @@ jobs:
       - name: Test pure packages (VM)
         env:
           BLOOD_TEST_VM: "1"
-        run: blood --frozen test pkg/http_cache pkg/url_pattern pkg/web_charset
+        run: blood --frozen test pkg/http_cache pkg/url_pattern pkg/web_charset pkg/web_encoding
 
       - name: Test disk HTTP cache package
         run: blood --frozen test pkg/http_cache_disk
@@ -93,7 +93,7 @@ jobs:
       - name: Lint workspace (zero findings)
         run: |
           set -euo pipefail
-          LINT_OUT="$(blood --frozen lint http_cache http_cache_disk url_pattern web_charset 2>&1)"
+          LINT_OUT="$(blood --frozen lint http_cache http_cache_disk url_pattern web_charset web_encoding 2>&1)"
           printf '%s\n' "$LINT_OUT"
           printf '%s\n' "$LINT_OUT" | grep -q '0 lint findings'
 

@@ -12,6 +12,7 @@ Provides RFC 9111 HTTP caching (in-memory and persistent `bsqlite` + BLAKE3 blob
 | `http_cache_disk` | `pkg/http_cache_disk` | `[.Clock, .Fs, .Random, .Stdio]` | `http_cache`, `bsqlite`, `cache` | Persistent RFC 9111 `DiskHttpCache` with linear handle management, SQLite metadata index, inline small bodies + content-addressed BLAKE3 disk blobs, weighted RAM hot cache, LRU byte-budget eviction, SWR, and `304` revalidation. |
 | `url_pattern` | `pkg/url_pattern` | `[]` | None | Pure-Blood WHATWG `URLPattern` compiler and matcher built over `std.url.Url`, supporting named groups, custom regex groups, optional/repeating modifiers (`?`, `+`, `*`), wildcards, escapes, `UrlPatternInit`, and base URL resolution. |
 | `web_charset` | `pkg/web_charset` | `[]` | None | Pure-Blood WHATWG Encoding Standard charset label resolution, UTF-8/UTF-16 BOM detection, HTML `<meta charset>` / `http-equiv` prescanning, and SIMD-accelerated Windows-1252, ISO-8859-15, and UTF-16LE/BE decoders. |
+| `web_encoding` | `pkg/web_encoding` | `[]` | None | Pure-Blood WHATWG Encoding Standard label tables, streaming decoders (`utf-8`, `utf-16le`/`be`, single-byte encodings, `big5`, `shift_jis`, `iso-2022-jp`, `gb18030`/`gbk`), and legacy URL query percent-encoders. |
 
 ## Usage
 
@@ -75,9 +76,9 @@ let html = web_charset.decode_text_with_charset(raw_bytes, "text/html; charset=I
 
 ```sh
 blood --frozen check --all-errors
-BLOOD_TEST_VM=1 blood --frozen test pkg/http_cache pkg/url_pattern pkg/web_charset
+BLOOD_TEST_VM=1 blood --frozen test pkg/http_cache pkg/url_pattern pkg/web_charset pkg/web_encoding
 blood --frozen test pkg/http_cache_disk
-blood --frozen lint http_cache http_cache_disk url_pattern web_charset
+blood --frozen lint http_cache http_cache_disk url_pattern web_charset web_encoding
 bandage
 ```
 
