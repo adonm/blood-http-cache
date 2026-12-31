@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BANDAGE_VERSION: "0.3.2"
+
+jobs:
+  verify:
+    name: Check, Test, Lint & Bandage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Cache Blood packages & toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/blood/v1/pkgs
+            ~/.local/blood
+            ~/.local/bin/bandage
+          key: blood-${{ env.BLOOD_VERSION }}-bandage-${{ env.BANDAGE_VERSION }}-${{ hashFiles('package.lock', 'workspace.blood', '**/package.blood') }}
+          restore-keys: |
+            blood-${{ env.BLOOD_VERSION }}-bandage-${{ env.BANDAGE_VERSION }}-
+
+      - name: Provision Blood & Bandage (SHA-256 verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! "$HOME/.local/blood/bin/blood" --version 2>/dev/null | grep -q "blood ${BLOOD_VERSION} " &&              ! "$HOME/.local/blood/blood" --version 2>/dev/null | grep -q "blood ${BLOOD_VERSION} "; then
+            archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+            base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+            curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+            (cd "$tmp" && grep "  ${archive}$" SHA256SUMS.txt | sha256sum -c -)
+            rm -rf "$HOME/.local/blood"
+            mkdir -p "$HOME/.local/blood"
+            tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
+          fi
+          if [ -d "$HOME/.local/blood/bin" ]; then
+            echo "$HOME/.local/blood/bin" >> "$GITHUB_PATH"
+          else
+            echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          fi
+          if ! "$HOME/.local/bin/bandage" --version 2>/dev/null | grep -q "bandage ${BANDAGE_VERSION}"; then
+            archive="bandage-linux-x86_64.tar.gz"
+            base="https://github.com/anveld-dev/bandage/releases/download/v${BANDAGE_VERSION}"
+            tmp_b="$(mktemp -d)"
+            trap 'rm -rf "$tmp_b"' EXIT
+            curl -fsSL "${base}/${archive}" -o "${tmp_b}/${archive}"
+            curl -fsSL "${base}/SHA256SUMS" -o "${tmp_b}/SHA256SUMS"
+            (cd "$tmp_b" && grep "  ${archive}$" SHA256SUMS | sha256sum -c -)
+            mkdir -p "$HOME/.local/bin"
+            tar -xzf "${tmp_b}/${archive}" -C "$HOME/.local/bin" bandage
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch locked packages
+        run: |
+          blood --version
+          bandage --version
+          blood pkg fetch --frozen
+
+      - name: Type-check workspace
+        run: blood --frozen check --all-errors
+
+      - name: Test pure packages (VM)
+        env:
+          BLOOD_TEST_VM: "1"
+        run: blood --frozen test pkg/http_cache pkg/url_pattern pkg/web_charset
+
+      - name: Test disk HTTP cache package
+        run: blood --frozen test pkg/http_cache_disk
+
+      - name: Lint workspace (zero findings)
+        run: |
+          set -euo pipefail
+          LINT_OUT="$(blood --frozen lint http_cache http_cache_disk url_pattern web_charset 2>&1)"
+          printf '%s\n' "$LINT_OUT"
+          printf '%s\n' "$LINT_OUT" | grep -q '0 lint findings'
+
+      - name: Bandage static analysis
+        run: |
+          set -euo pipefail
+          bandage
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            bandage audit --base "origin/${{ github.base_ref }}" --format github
+          fi

@@ -1,0 +1,8 @@
+/// `web_charset`: pure-Blood (`caps: []`) WHATWG Encoding Standard charset label
+/// resolution, BOM and HTML `<meta>` prescanning, and SIMD-accelerated legacy single-byte
+/// and UTF-16 decoders. Zero runtime dependencies.
+Package {
+    name: "web_charset"
+    version: "0.1.0"
+    caps: []
+}
