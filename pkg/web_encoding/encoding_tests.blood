@@ -144,3 +144,40 @@ test "legacy URL query percent-encoders and scalar helpers" {
     assert url_encode_query_codepoints([0x4E00u32], "big5", true) == .Some("%A4@")
     assert url_encode_query_codepoints([0x41u32], "utf-8", true) == .None
 }
+test "EncodingId.parse and DecoderState persist streaming state across chunks" {
+    assert EncodingId.parse("  UTF8 \t") == .Some(.Utf8)
+    assert EncodingId.parse("latin1") == .Some(.Windows1252)
+    assert EncodingId.parse("ms932") == .Some(.ShiftJis)
+    assert EncodingId.parse("replacement") == .None
+    assert EncodingId.parse("hz-gb-2312") == .None
+    assert EncodingId.parse_all("hz-gb-2312") == .Some(.Replacement)
+    assert EncodingId.parse_internal("iso-8859-8-i") == .Some(.Iso8859_8I)
+    assert EncodingId.Utf8.canonical_name() == "UTF-8" && EncodingId.ShiftJis.canonical_name() == "Shift_JIS" && EncodingId.Big5.canonical_name() == "Big5"
+    assert EncodingId.Windows1252.is_single_byte() && !EncodingId.Utf8.is_single_byte()
+
+    let st = DecoderState.new(.Utf8, false, false)
+    let first = st.decode([0xEFu8, 0xBBu8, 0xBFu8, 'H', 0xC3u8], true)?
+    assert first == "H" && st.state.bom_seen && st.state.pending == [0xC3u8]
+    let second = st.decode([0xA9u8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8], false)?
+    assert second == "é😀" && !st.state.bom_seen && st.state.pending.is_empty()
+
+    let b5 = DecoderState.new(.Big5, false, false)
+    assert b5.decode([0xA1u8], true)? == ""
+    assert b5.state.pending == [0xA1u8]
+    assert b5.decode([0x40u8, 0xA4u8, 0x40u8], false)? == "　一"
+
+    let iso = DecoderState.new(.Iso2022Jp, false, false)
+    assert iso.decode([0x1Bu8, 0x24u8], true)? == ""
+    assert iso.state.iso != Iso2022JpCursor.initial()
+    assert iso.decode([0x42u8, 0x24u8, 0x33u8, 0x1Bu8, 0x28u8, 0x42u8], false)? == "あ"
+}
+
+test "Big5 lead-byte pairs decode through the WHATWG index and preserve errors" {
+    let p: Vec<u8> = []
+    let opts = StreamOptions.default()
+    assert decode_big5_stream([0xA1u8, 0x40u8, 0xA4u8, 0x40u8, 'A'], opts, mut p)? == "　一A"
+    let p2: Vec<u8> = []
+    assert decode_big5_stream([0x88u8, 0x62u8, 0x88u8, 0x64u8], opts, mut p2)? == "\u{00CA}\u{0304}\u{00CA}\u{030C}"
+    let p3: Vec<u8> = []
+    assert decode_big5_stream([0x81u8, 0x41u8, 'Z'], opts, mut p3)? == "\u{FFFD}AZ"
+}

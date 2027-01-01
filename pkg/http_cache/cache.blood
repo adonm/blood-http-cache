@@ -1,8 +1,5 @@
 namespace http_cache
 
-@inline
-priv fn slice_owned(s: str, a: u64, b: u64) -> str { if a >= b { "" } else { s[a..b].clone() } }
-
 /// Parsed `Cache-Control` directive set per RFC 9111 §5.2.
 @derive(Eq, Show)
 pub struct CacheControl {
@@ -19,6 +16,24 @@ pub struct CacheControl {
     pub max_stale: Option<u64> = .None
     pub min_fresh: Option<u64> = .None
     pub only_if_cached: bool = false
+}
+
+/// One typed RFC 9111 §5.2 `Cache-Control` directive.
+@derive(Copy, Eq, Show)
+pub enum CacheDirective {
+    MaxAge(u64)
+    SMaxAge(u64)
+    StaleWhileRevalidate(u64)
+    MaxStale(Option<u64>)
+    MinFresh(u64)
+    NoCache
+    NoStore
+    MustRevalidate
+    ProxyRevalidate
+    Immutable
+    Public
+    Private
+    OnlyIfCached
 }
 
 /// Conditional revalidation headers generated for stale/revalidatable cached responses.
@@ -73,26 +88,6 @@ pub struct HttpCache {
     priv entries: Vec<CachedResponse> = []
 }
 
-@inline
-priv fn is_ows(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
-
-priv fn trim_ows(s: str) -> str { std.text.trim_bytes(s, { b => is_ows(b) }) }
-
-priv fn parse_u64_token(s: str) -> Option<u64> {
-    let t = trim_ows(s)
-    let bs: [u8] = t
-    if bs.is_empty() { return .None }
-    let val: u64 = 0u64
-    for i in 0..bs.len() {
-        let ch = bs[i]
-        if ch < '0' || ch > '9' { return .None }
-        let d = (ch - '0').to_u64()
-        if val > (std.u64.MAX - d) / 10u64 { return .Some(std.u64.MAX) }
-        val = val * 10u64 + d
-    }
-    .Some(val)
-}
-
 priv fn scan_directive_value(header: str, bs: [u8], start: u64) -> (Option<str>, u64) {
     let n = bs.len(); let i = start
     while i < n && is_ows(bs[i]) { i += 1u64 }
@@ -116,7 +111,31 @@ priv fn scan_directive_value(header: str, bs: [u8], start: u64) -> (Option<str>,
 
 priv fn opt_u64(v: Option<str>) -> Option<u64> { match v { .Some(s) => parse_u64_token(s), .None => .None } }
 
-priv fn parse_cache_control_into(mut cc: CacheControl, header: str) {
+priv fn directive_from_parts(name: str, val_opt: Option<str>) -> Option<CacheDirective> {
+    match name {
+        "max-age" => match opt_u64(val_opt) { .Some(s) => .Some(.MaxAge(s)), .None => .None }
+        "s-maxage" => match opt_u64(val_opt) { .Some(s) => .Some(.SMaxAge(s)), .None => .None }
+        "stale-while-revalidate" => match opt_u64(val_opt) { .Some(s) => .Some(.StaleWhileRevalidate(s)), .None => .None }
+        "min-fresh" => match opt_u64(val_opt) { .Some(s) => .Some(.MinFresh(s)), .None => .None }
+        "max-stale" => match val_opt {
+            .Some(v) => match parse_u64_token(v) { .Some(s) => .Some(.MaxStale(.Some(s))), .None => .None }
+            .None => .Some(.MaxStale(.None))
+        }
+        "no-cache" => .Some(.NoCache)
+        "no-store" => .Some(.NoStore)
+        "must-revalidate" => .Some(.MustRevalidate)
+        "proxy-revalidate" => .Some(.ProxyRevalidate)
+        "immutable" => .Some(.Immutable)
+        "public" => .Some(.Public)
+        "private" => .Some(.Private)
+        "only-if-cached" => .Some(.OnlyIfCached)
+        _ => .None
+    }
+}
+
+/// Parse a single `Cache-Control` header value into typed directives (unknown/malformed ignored).
+pub fn parse_cache_directives(header: str) -> Vec<CacheDirective> {
+    let out: Vec<CacheDirective> = []
     let bs: [u8] = header; let n = bs.len(); let i: u64 = 0u64
     while i < n {
         while i < n && (is_ows(bs[i]) || bs[i] == ',') { i += 1u64 }
@@ -127,32 +146,58 @@ priv fn parse_cache_control_into(mut cc: CacheControl, header: str) {
         let (val_opt, next_i) = scan_directive_value(header, bs, i)
         i = next_i
         while i < n && bs[i] != ',' { i += 1u64 }
-        match name {
-            "max-age" => if opt_u64(val_opt) is .Some(s) { cc.max_age = .Some(s) }
-            "s-maxage" => if opt_u64(val_opt) is .Some(s) { cc.s_maxage = .Some(s) }
-            "stale-while-revalidate" => if opt_u64(val_opt) is .Some(s) { cc.stale_while_revalidate = .Some(s) }
-            "min-fresh" => if opt_u64(val_opt) is .Some(s) { cc.min_fresh = .Some(s) }
-            "max-stale" => match val_opt {
-                .Some(v) => if parse_u64_token(v) is .Some(s) { cc.max_stale = .Some(s) }
-                .None => { cc.max_stale = .Some(std.u64.MAX) }
-            }
-            "no-cache" => { cc.no_cache = true }
-            "no-store" => { cc.no_store = true }
-            "must-revalidate" => { cc.must_revalidate = true }
-            "proxy-revalidate" => { cc.proxy_revalidate = true }
-            "immutable" => { cc.immutable = true }
-            "public" => { cc.is_public = true }
-            "private" => { cc.is_private = true }
-            "only-if-cached" => { cc.only_if_cached = true }
-            _ => ()
-        }
+        if directive_from_parts(name, val_opt) is .Some(d) { out.push(move d) }
     }
+    out
+}
+
+pub fn CacheControl.parse_directives(header: str) -> Vec<CacheDirective> { parse_cache_directives(header) }
+
+priv fn apply_cache_directive(mut cc: CacheControl, d: CacheDirective) {
+    match d {
+        .MaxAge(s) => { cc.max_age = .Some(s) }
+        .SMaxAge(s) => { cc.s_maxage = .Some(s) }
+        .StaleWhileRevalidate(s) => { cc.stale_while_revalidate = .Some(s) }
+        .MinFresh(s) => { cc.min_fresh = .Some(s) }
+        .MaxStale(v) => { cc.max_stale = match v { .Some(s) => .Some(s), .None => .Some(std.u64.MAX) } }
+        .NoCache => { cc.no_cache = true }
+        .NoStore => { cc.no_store = true }
+        .MustRevalidate => { cc.must_revalidate = true }
+        .ProxyRevalidate => { cc.proxy_revalidate = true }
+        .Immutable => { cc.immutable = true }
+        .Public => { cc.is_public = true }
+        .Private => { cc.is_private = true }
+        .OnlyIfCached => { cc.only_if_cached = true }
+    }
+}
+
+priv fn parse_cache_control_into(mut cc: CacheControl, header: str) {
+    for d in parse_cache_directives(header) { apply_cache_directive(mut cc, d) }
 }
 
 pub fn CacheControl.parse(header: str) -> CacheControl {
     let cc = CacheControl {}
     parse_cache_control_into(mut cc, header)
     cc
+}
+
+/// Serialize a `CacheControl` value into canonical header form (round-trips through `parse`).
+pub fn CacheControl.to_header(cc: CacheControl) -> str {
+    let parts: Vec<str> = []
+    if cc.no_store { parts.push("no-store") }
+    if cc.no_cache { parts.push("no-cache") }
+    if cc.must_revalidate { parts.push("must-revalidate") }
+    if cc.proxy_revalidate { parts.push("proxy-revalidate") }
+    if cc.is_public { parts.push("public") }
+    if cc.is_private { parts.push("private") }
+    if cc.immutable { parts.push("immutable") }
+    if cc.max_age is .Some(v) { parts.push("max-age=${v}") }
+    if cc.s_maxage is .Some(v) { parts.push("s-maxage=${v}") }
+    if cc.stale_while_revalidate is .Some(v) { parts.push("stale-while-revalidate=${v}") }
+    if cc.max_stale is .Some(v) { parts.push("max-stale=${v}") }
+    if cc.min_fresh is .Some(v) { parts.push("min-fresh=${v}") }
+    if cc.only_if_cached { parts.push("only-if-cached") }
+    std.text.join(parts, ", ")
 }
 
 /// Merge multiple `Cache-Control` headers from a header list into one combined `CacheControl`.
@@ -190,16 +235,10 @@ pub fn normalized_header_value(headers: Vec<(str, str)>, name: str) -> str {
 
 /// Parse all `Vary` headers into `(vary_star, sorted unique lowercased header names)`.
 pub fn parse_vary_headers(headers: Vec<(str, str)>) -> (bool, Vec<str>) {
-    let star = false; let fields: Vec<str> = []
-    for (k, v) in headers {
-        if !std.text.eq_ignore_ascii_case(k, "vary") { continue }
-        for part in v.split(",") {
-            let f = std.text.ascii_lower_str(trim_ows(part))
-            if f == "*" { star = true } else if !f.is_empty() && !fields.contains(f) { fields.push(move f) }
-        }
+    match try VarySpec.parse(headers) {
+        .Ok(spec) => (spec.is_star(), spec.fields())
+        .Err(_) => (true, [])
     }
-    fields.sort()
-    (star, move fields)
 }
 
 /// Build canonical sorted `(lowercased_header, normalized_value)` pairs for `vary_fields`.
@@ -210,12 +249,15 @@ pub fn canonical_vary_pairs(vary_fields: Vec<str>, request_headers: Vec<(str, st
     pairs
 }
 
-/// Weak ETag comparison per RFC 9110 §8.8.3.2 (strips optional `W/` prefix).
+/// Weak ETag comparison per RFC 9110 §8.8.3.2 (typed entity-tag comparison).
 pub fn etags_weak_match(a: str, b: str) -> bool {
-    let ta = trim_ows(a); let tb = trim_ows(b)
-    let oa = if ta.starts_with("W/") { slice_owned(ta, 2u64, ta.len()) } else { ta }
-    let ob = if tb.starts_with("W/") { slice_owned(tb, 2u64, tb.len()) } else { tb }
-    !oa.is_empty() && oa == ob
+    match EntityTag.try_parse(a) {
+        .Some(ta) => match EntityTag.try_parse(b) {
+            .Some(tb) => ta.weak_eq(tb)
+            .None => false
+        }
+        .None => false
+    }
 }
 
 pub fn is_cacheable_method(method: str) -> bool {
@@ -246,39 +288,12 @@ pub fn CachedResponse.freshness_lifetime(entry: CachedResponse, is_shared: bool)
     .None
 }
 
-priv fn parse_month_abbr(tok: str) -> Option<u8> {
-    match std.text.ascii_lower_str(tok) {
-        "jan" => .Some(1u8), "feb" => .Some(2u8), "mar" => .Some(3u8), "apr" => .Some(4u8)
-        "may" => .Some(5u8), "jun" => .Some(6u8), "jul" => .Some(7u8), "aug" => .Some(8u8)
-        "sep" => .Some(9u8), "oct" => .Some(10u8), "nov" => .Some(11u8), "dec" => .Some(12u8)
-        _ => .None
-    }
-}
-
 /// Parse an RFC 9110 §5.6.7 HTTP-date (IMF-fixdate, RFC 850, or asctime) into UTC Unix seconds.
 pub fn parse_http_date_secs(raw: str) -> Option<u64> {
-    let trimmed = trim_ows(raw)
-    if trimmed.is_empty() { return .None }
-    let body = match try trimmed.find(",") { .Ok(ci) => trim_ows(slice_owned(trimmed, ci + 1u64, trimmed.len())), .Err(_) => trimmed }
-    let tokens: Vec<str> = []
-    for seg in body.replace("-", " ").split(" ") { let t = trim_ows(seg); if !t.is_empty() { tokens.push(move t) } }
-    if tokens.len() < 4u64 { return .None }
-    let is_asctime = tokens.len() >= 5u64 && parse_u64_token(tokens[0]).is_none() && parse_month_abbr(tokens[1]).is_some()
-    let .Some(day_u) = parse_u64_token(tokens[if is_asctime { 2u64 } else { 0u64 }]) else { return .None }
-    let .Some(mon_u) = parse_month_abbr(tokens[1u64]) else { return .None }
-    let .Some(raw_year) = parse_u64_token(tokens[if is_asctime { 4u64 } else { 2u64 }]) else { return .None }
-    let hms = tokens[3u64].split(":")
-    if hms.len() != 3u64 { return .None }
-    let .Some(hh) = parse_u64_token(hms[0]) else { return .None }
-    let .Some(mm) = parse_u64_token(hms[1]) else { return .None }
-    let .Some(ss) = parse_u64_token(hms[2]) else { return .None }
-    if hh > 23u64 || mm > 59u64 || ss > 59u64 { return .None }
-    let year_i: i64 = if raw_year < 70u64 { raw_year.to_i64() + 2000 } else if raw_year < 100u64 { raw_year.to_i64() + 1900 } else { raw_year.to_i64() }
-    if year_i < 1601 || year_i > 9999 || day_u < 1u64 || day_u > 31u64 { return .None }
-    let .Some(d) = (try std.time.date(year_i.to_i32(), std.time.Month(mon_u), std.time.Day(day_u.to_u8()))).ok() else { return .None }
-    let days = std.time.days_from_civil(d)
-    if year_i < 1970 || days < 0 { return .Some(0u64) }
-    .Some(days.to_u64() * 86400u64 + hh * 3600u64 + mm * 60u64 + ss)
+    match try HttpDate.parse(raw) {
+        .Ok(d) => .Some(d.unix_secs())
+        .Err(_) => .None
+    }
 }
 
 /// Return `true` if `entry` is fresh at `now_secs` without requiring revalidation.
@@ -322,13 +337,38 @@ pub fn CachedResponse.conditional_headers(entry: CachedResponse) -> ConditionalH
 /// Return the cached response body decoded as UTF-8 (lossy).
 pub fn CachedResponse.body_text(entry: CachedResponse) -> str { std.text.from_utf8_lossy(entry.body.view_of()) }
 
+/// Typed `Vary` specification derived from a cached entry's stored fields.
+pub fn CachedResponse.vary_spec(entry: CachedResponse) -> VarySpec {
+    if entry.vary_star { return VarySpec { star: true, fields: [] } }
+    let fields: Vec<str> = Vec.with_capacity(entry.vary.len())
+    for f in entry.vary { fields.push(f.clone()) }
+    match try VarySpec.from_fields(fields) {
+        .Ok(spec) => spec
+        .Err(_) => VarySpec { star: true, fields: [] }
+    }
+}
+
+/// Typed canonical `Vary` key stored with a cached entry.
+pub fn CachedResponse.vary_key(entry: CachedResponse) -> VaryKey {
+    if entry.vary_star { return VaryKey { star: true, pairs: [] } }
+    match try VaryKey.from_pairs(entry.vary_values) {
+        .Ok(key) => key
+        .Err(_) => VaryKey { star: true, pairs: [] }
+    }
+}
+
+/// Verify whether `entry`'s stored `VaryKey` matches `request_headers` per RFC 9111 §4.1.
+pub fn CachedResponse.matches_vary_key(entry: CachedResponse, request_headers: Vec<(str, str)>) -> bool {
+    if entry.vary_star { return false }
+    match try VaryKey.from_pairs(entry.vary_values) {
+        .Ok(key) => key.matches_request(request_headers)
+        .Err(_) => false
+    }
+}
+
 /// Verify whether `entry`'s `Vary` constraints match `request_headers` per RFC 9111 §4.1.
 pub fn CachedResponse.matches_vary(entry: CachedResponse, request_headers: Vec<(str, str)>) -> bool {
-    if entry.vary_star { return false }
-    for (field, expected) in entry.vary_values {
-        if normalized_header_value(request_headers, field) != expected { return false }
-    }
-    true
+    entry.matches_vary_key(request_headers)
 }
 
 pub fn HttpCache.new() -> HttpCache { HttpCache {} }
@@ -433,23 +473,42 @@ pub fn evaluate_entry_freshness(entry: CachedResponse, is_shared: bool, request_
     if req_cc.no_store { .Miss } else { evaluate_cached_entry_freshness(entry, is_shared, req_cc, now_secs) }
 }
 
-pub fn HttpCache.lookup(cache: HttpCache, method: str, url: str, request_headers: Vec<(str, str)>, now_secs: u64) -> CacheLookup {
-    if !is_cacheable_method(method) { return .Miss }
-    let req_cc = parse_cache_control_headers(request_headers)
-    if req_cc.no_store { return .Miss }
+/// Evaluate a pre-parsed typed request against a cached entry at `now_secs`.
+pub fn evaluate_request_freshness(entry: CachedResponse, is_shared: bool, request: CacheRequest, now_secs: u64) -> CacheLookup {
+    if request.cache_control.no_store { .Miss }
+    else { evaluate_cached_entry_freshness(entry, is_shared, request.cache_control.clone(), now_secs) }
+}
+
+pub fn HttpCache.lookup_request(cache: HttpCache, request: CacheRequest, now_secs: u64) -> CacheLookup {
+    if !request.is_cacheable() { return .Miss }
+    if request.cache_control.no_store { return .Miss }
     let idx = cache.entries.len()
     while idx > 0u64 {
         idx -= 1u64
         let e = cache.entries[idx]
-        if e.url == url && e.matches_vary(request_headers) { return evaluate_cached_entry_freshness(e, cache.is_shared, req_cc, now_secs) }
+        if e.url == request.url && e.matches_vary_key(request.headers) {
+            return evaluate_cached_entry_freshness(e, cache.is_shared, request.cache_control.clone(), now_secs)
+        }
     }
     .Miss
 }
 
+pub fn HttpCache.lookup(cache: HttpCache, method: str, url: str, request_headers: Vec<(str, str)>, now_secs: u64) -> CacheLookup {
+    match try CacheRequest.parse(method, url, request_headers) {
+        .Ok(req) => cache.lookup_request(req, now_secs)
+        .Err(_) => .Miss
+    }
+}
+
 /// Merge a `304 Not Modified` response into the matching cached entry per RFC 9111 §3.2 & §4.3.4.
+/// Requires a matching `VaryKey` (and matching weak ETag when the 304 carries one); refuses `Vary: *`.
 pub fn HttpCache.merge_not_modified(
     mut cache: HttpCache, url: str, request_headers: Vec<(str, str)>, response_headers_304: Vec<(str, str)>, now_secs: u64,
 ) -> Option<CachedResponse> {
+    match try VarySpec.parse(response_headers_304) {
+        .Ok(spec304) => if spec304.is_star() { return .None }
+        .Err(_) => return .None
+    }
     let etag_304 = header_get(response_headers_304, "etag")
     let target: Option<u64> = .None
     let idx = cache.entries.len()
@@ -457,11 +516,20 @@ pub fn HttpCache.merge_not_modified(
         idx -= 1u64
         let e = cache.entries[idx]
         if e.url != url { continue }
-        if etag_304 is .Some(nt) { if e.etag is .Some(ot) && etags_weak_match(ot, nt) { target = .Some(idx); break } }
-        if e.matches_vary(request_headers) && target.is_none() { target = .Some(idx) }
+        if !e.matches_vary_key(request_headers) { continue }
+        if etag_304 is .Some(nt) {
+            let matched = match e.etag {
+                .Some(ot) => etags_weak_match(ot, nt)
+                .None => false
+            }
+            if !matched { continue }
+        }
+        target = .Some(idx)
+        break
     }
     let .Some(fi) = target else { return .None }
     let updated = merge_not_modified_entry(cache.entries[fi], request_headers, response_headers_304, now_secs)
+    if updated.vary_star { return .None }
     if updated.cache_control.no_store || (cache.is_shared && updated.cache_control.is_private) { let _ = cache.entries.try_remove(fi) }
     else { cache.entries[fi] = updated.clone() }
     .Some(move updated)
@@ -471,6 +539,10 @@ pub fn HttpCache.merge_not_modified(
 pub fn merge_not_modified_entry(
     old: CachedResponse, request_headers: Vec<(str, str)>, response_headers_304: Vec<(str, str)>, now_secs: u64,
 ) -> CachedResponse {
+    match try VarySpec.parse(response_headers_304) {
+        .Ok(spec304) => if spec304.is_star() { return old.clone() }
+        .Err(_) => return old.clone()
+    }
     let updated_names: Set<str> = Set.new()
     for (k, _) in response_headers_304 { let _ = updated_names.insert(std.text.ascii_lower_str(k)) }
     let merged: Vec<(str, str)> = []

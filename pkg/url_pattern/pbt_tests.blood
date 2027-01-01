@@ -232,3 +232,34 @@ test "seeded compare: parse components match from_init for literal URLs" (seed: 
         { u: str => pattern_summary_init(u) },
     )
 }
+
+priv fn pattern_match_probe(mut t: std.Tape, loose: bool) -> bool {
+    let id = t.uint_span(0u64, 99_999u64)
+    let p = match try UrlPattern.parse("https://match.test/items/:id(\\d+)", .None) {
+        .Ok(v) => v
+        .Err(_) => return false
+    }
+    let good = p.test("https://match.test/items/$id")
+    let bad_ok = p.test("https://match.test/items/not-$id")
+    if loose { bad_ok } else { good && !bad_ok }
+}
+
+test "compiled UrlPattern rejects malformed regex, unmatched syntax, and bad base URLs" {
+    assert (try UrlPattern.parse("https://example.test/(unterminated", .None)).is_err()
+    assert (try UrlPattern.parse("https://example.test/a}", .None)).is_err()
+    assert (try UrlPattern.parse("/relative/a", .Some("not a base url"))).is_err()
+    assert (try UrlPattern.parse("https://example.test/:id/:id", .None)).is_err()
+    let p = UrlPattern.parse("https://example.test/a/:id", .None)?
+    assert p.test("https://example.test/a/42") && !p.test("https://example.test/a/42/extra")
+}
+
+@tag("pbt")
+test "seeded property: compiled UrlPattern match mutant gate" (seed: u64) {
+    verify.check(name: "url_pattern_match_control", seed: seed, trials: 8u64) { mut t =>
+        pattern_match_probe(mut t, false)
+    }.assert_ok()
+    let mutant = verify.check(name: "url_pattern_match_mutant", seed: seed | 1u64, trials: 8u64, shrink_replays: 16u64) { mut t =>
+        pattern_match_probe(mut t, true)
+    }
+    verify.assert_all_break([verify.breaks("accepts_regex_mismatch", mutant, .{})])
+}

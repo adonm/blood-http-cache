@@ -14,6 +14,64 @@ pub fn DiskCacheError.message(e: DiskCacheError) -> str {
     }
 }
 
+/// Structured failure when constructing a validated disk cache key.
+@derive(Copy, Eq, Show)
+pub enum DiskKeyError {
+    EmptyUrl
+    InvalidUrl
+    InvalidVaryHash
+}
+
+pub fn DiskKeyError.message(e: DiskKeyError) -> str {
+    match e {
+        .EmptyUrl => "disk cache key URL is empty"
+        .InvalidUrl => "disk cache key URL contains whitespace or control bytes"
+        .InvalidVaryHash => "disk cache key vary hash must be empty or 64 lowercase hex digits"
+    }
+}
+
+@inline
+priv fn is_lower_hex64(s: str) -> bool {
+    let bs: [u8] = s
+    if bs.len() != 64u64 { return false }
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Validated disk cache primary key: non-empty URL key plus canonical BLAKE3 vary hash (or empty).
+@derive(Eq, Show)
+pub struct DiskKey {
+    priv url_key: str
+    priv vary_hash: str
+}
+
+pub fn DiskKey.parse(url_key: str, vary_hash: str) -> DiskKey fails { DiskKeyError } {
+    if url_key.is_empty() { fail .EmptyUrl }
+    let ub: [u8] = url_key
+    for i in 0..ub.len() {
+        if ub[i] <= 0x20u8 || ub[i] == 0x7Fu8 { fail .InvalidUrl }
+    }
+    if !vary_hash.is_empty() && !is_lower_hex64(vary_hash) { fail .InvalidVaryHash }
+    DiskKey { url_key: url_key.clone(), vary_hash: vary_hash.clone() }
+}
+
+pub fn DiskKey.try_parse(url_key: str, vary_hash: str) -> Option<DiskKey> {
+    match try DiskKey.parse(url_key, vary_hash) {
+        .Ok(k) => .Some(move k)
+        .Err(_) => .None
+    }
+}
+
+pub fn DiskKey.url_key(k: DiskKey) -> str { k.url_key.clone() }
+pub fn DiskKey.vary_hash(k: DiskKey) -> str { k.vary_hash.clone() }
+
+pub fn DiskKey.from_vary_key(url_key: str, vary_key: http_cache.VaryKey) -> DiskKey fails { DiskKeyError } {
+    DiskKey.parse(url_key, compute_vary_hash(vary_key.pairs()))?
+}
+
 priv fn sql_exec(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) needs { std.sys.Fs } fails { DiskCacheError } {
     try { if params.is_empty() { let _ = db.exec(sql)? } else { let _ = db.exec_params(sql, params)? } } catch { e => fail .Sql(e) }
 }
@@ -112,8 +170,8 @@ pub struct DiskCacheStats {
 priv struct StoredPair { key: str = "", value: str = "" }
 
 priv struct CacheIndexRow {
-    url_key: str, vary_hash: str, status: u16
-    headers: Vec<(str, str)>, vary_values: Vec<(str, str)>, etag: Option<str>
+    key: DiskKey, status: u16
+    headers: Vec<(str, str)>, vary_key: http_cache.VaryKey, etag: Option<str>
     stored_at_ms: u64, expires_ms: Option<u64>
     blob_hash: str, body_path: Option<str>, inline_body: Option<Vec<u8>>
 }
@@ -190,11 +248,73 @@ priv fn cell_pairs(rows: bsqlite.RowSet, row: u64, col: u64) -> Vec<(str, str)> 
     fail .InvalidData("expected blob or legacy JSON text in column $col")
 }
 
-priv fn row_matches_vary(vary_values: Vec<(str, str)>, request_headers: Vec<(str, str)>) -> bool {
-    for (field, expected) in vary_values {
-        if http_cache.normalized_header_value(request_headers, field) != expected { return false }
+priv fn row_matches_vary(row: CacheIndexRow, request_headers: Vec<(str, str)>) -> bool {
+    row.vary_key.matches_request(request_headers)
+}
+
+priv fn validate_blob_path(rel: str, row_idx: u64) -> () fails { DiskCacheError } {
+    if rel.is_empty() || !rel.starts_with("blobs/") || rel.contains("..") {
+        fail .InvalidData("corrupt cache body_path in row $row_idx")
     }
-    true
+    let rb: [u8] = rel
+    for j in 0..rb.len() {
+        if rb[j] == 0x5Cu8 || rb[j] < 0x20u8 || rb[j] == 0x7Fu8 {
+            fail .InvalidData("corrupt cache body_path in row $row_idx")
+        }
+    }
+}
+
+priv fn parse_index_row(rows: bsqlite.RowSet, i: u64) -> CacheIndexRow fails { DiskCacheError } {
+    let url_key = cell_str(rows, i, 0u64)?
+    let vary_hash = cell_str(rows, i, 1u64)?
+    let key = match try DiskKey.parse(url_key, vary_hash) {
+        .Ok(k) => k
+        .Err(e) => fail .InvalidData("corrupt cache key in row $i: ${e.message()}")
+    }
+    let status_raw = cell_u64(rows, i, 2u64)?
+    if status_raw < 100u64 || status_raw > 599u64 {
+        fail .InvalidData("corrupt HTTP status $status_raw in cache row $i")
+    }
+    let headers = cell_pairs(rows, i, 3u64)?
+    let vary_pairs = cell_pairs(rows, i, 4u64)?
+    let vary_key = match try http_cache.VaryKey.from_pairs(vary_pairs) {
+        .Ok(k) => k
+        .Err(e) => fail .InvalidData("corrupt vary key in cache row $i: ${e.message()}")
+    }
+    if vary_key.pairs() != vary_pairs {
+        fail .InvalidData("non-canonical vary values in cache row $i")
+    }
+    let vary_spec = match try http_cache.VarySpec.parse(headers) {
+        .Ok(s) => s
+        .Err(e) => fail .InvalidData("corrupt Vary header in cache row $i: ${e.message()}")
+    }
+    if vary_spec.is_star() { fail .InvalidData("Vary:* row must not be persisted in cache row $i") }
+    if vary_spec.fields() != vary_key.fields() {
+        fail .InvalidData("Vary header and stored vary values disagree in cache row $i")
+    }
+    if key.vary_hash != compute_vary_hash(vary_key.pairs()) {
+        fail .InvalidData("stored vary hash does not match vary values in cache row $i")
+    }
+    let etag = cell_opt_str(rows, i, 5u64)?
+    let stored_at_ms = cell_u64(rows, i, 6u64)?
+    let expires_ms = cell_opt_u64(rows, i, 7u64)?
+    let blob_hash = cell_str(rows, i, 8u64)?
+    if !blob_hash.is_empty() && !is_lower_hex64(blob_hash) {
+        fail .InvalidData("corrupt blob hash in cache row $i")
+    }
+    let body_path = cell_opt_str(rows, i, 9u64)?
+    let inline_body = cell_opt_blob(rows, i, 10u64)?
+    if body_path is .Some(rel) {
+        validate_blob_path(rel, i)?
+        if blob_hash.is_empty() { fail .InvalidData("cache row $i has body_path without blob_hash") }
+    }
+    if body_path.is_none() && inline_body.is_none() {
+        fail .InvalidData("cache row $i has no body payload")
+    }
+    CacheIndexRow {
+        key, status: status_raw.to_u16(), headers, vary_key, etag,
+        stored_at_ms, expires_ms, blob_hash, body_path, inline_body,
+    }
 }
 
 priv fn query_rows_for_url(mut db: bsqlite.Database, url_key: str) -> Vec<CacheIndexRow> needs { std.sys.Fs } fails { DiskCacheError } {
@@ -204,16 +324,7 @@ priv fn query_rows_for_url(mut db: bsqlite.Database, url_key: str) -> Vec<CacheI
         [bsqlite.OwnedVal.text(url_key)],
     )?
     let out: Vec<CacheIndexRow> = Vec.with_capacity(rows.len())
-    for i in 0..rows.len() {
-        out.push(CacheIndexRow {
-            url_key: cell_str(rows, i, 0u64)?, vary_hash: cell_str(rows, i, 1u64)?
-            status: cell_u64(rows, i, 2u64)?.to_u16(), headers: cell_pairs(rows, i, 3u64)?
-            vary_values: cell_pairs(rows, i, 4u64)?, etag: cell_opt_str(rows, i, 5u64)?
-            stored_at_ms: cell_u64(rows, i, 6u64)?, expires_ms: cell_opt_u64(rows, i, 7u64)?
-            blob_hash: cell_str(rows, i, 8u64)?, body_path: cell_opt_str(rows, i, 9u64)?
-            inline_body: cell_opt_blob(rows, i, 10u64)?
-        })
-    }
+    for i in 0..rows.len() { out.push(parse_index_row(rows, i)?) }
     out
 }
 
@@ -228,17 +339,23 @@ priv fn write_content_blob(cache_dir: str, blob_hash: str, body: [u8]) -> str ne
     rel
 }
 
-priv fn load_row_body(cache_dir: str, mut hot_blobs: cache.Cache<str, Vec<u8>>, row: CacheIndexRow) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    if row.body_path is .Some(rel) && !rel.is_empty() {
-        if !row.blob_hash.is_empty() { if hot_blobs.get(row.blob_hash) is .Some(cached) { return .Some(move cached) } }
-        let .Some(bytes) = (try std.sys.Fs.read(std.path.join(cache_dir, rel))).ok() else { return .None }
-        if !row.blob_hash.is_empty() {
-            if blake3_hex(bytes.view_of()) != row.blob_hash { return .None }
-            let _ = hot_blobs.put_weighted(row.blob_hash.clone(), bytes.clone(), bytes.len())
+priv fn load_row_body(cache_dir: str, mut hot_blobs: cache.Cache<str, Vec<u8>>, row: CacheIndexRow) -> Vec<u8> needs { std.sys.Fs } fails { DiskCacheError } {
+    if row.body_path is .Some(rel) {
+        if !row.blob_hash.is_empty() { if hot_blobs.get(row.blob_hash) is .Some(cached) { return move cached } }
+        let full = std.path.join(cache_dir, rel)
+        let .Some(bytes) = (try std.sys.Fs.read(full)).ok() else {
+            fail .InvalidData("cache blob missing for key ${row.key.url_key} (${row.blob_hash})")
         }
-        return .Some(move bytes)
+        if blake3_hex(bytes.view_of()) != row.blob_hash {
+            fail .InvalidData("cache blob hash mismatch for key ${row.key.url_key} (${row.blob_hash})")
+        }
+        let _ = hot_blobs.put_weighted(row.blob_hash.clone(), bytes.clone(), bytes.len())
+        return move bytes
     }
-    row.inline_body.clone()
+    match row.inline_body {
+        .Some(bytes) => bytes.clone()
+        .None => fail .InvalidData("cache row ${row.key.url_key} has no body payload")
+    }
 }
 
 priv fn cleanup_unreferenced_blob(
@@ -290,8 +407,9 @@ priv fn DiskHttpCache.evict_lru_to_budget(mut cache: DiskHttpCache) needs { std.
 
 priv fn reconstruct_cached_response(row: CacheIndexRow, request_headers: Vec<(str, str)>, body: Vec<u8>) -> http_cache.CachedResponse {
     let exp_secs: Option<u64> = match row.expires_ms { .Some(ms) => .Some(ms / 1000u64), .None => .None }
-    let entry = http_cache.build_cached_response(row.url_key, row.status, request_headers, row.headers, body, row.stored_at_ms / 1000u64, exp_secs)
-    entry.vary_values = row.vary_values.clone()
+    let entry = http_cache.build_cached_response(row.key.url_key, row.status, request_headers, row.headers, body, row.stored_at_ms / 1000u64, exp_secs)
+    entry.vary_values = row.vary_key.pairs()
+    entry.vary_star = false
     entry
 }
 
@@ -349,7 +467,15 @@ pub fn DiskHttpCache.invalidate(mut cache: DiskHttpCache, url: str) needs { std.
     for (bh, bp) in blobs { cleanup_unreferenced_blob(mut cache.inner, mut cache.hot_blobs, cache.cache_dir, bh, bp)? }
 }
 
-priv fn DiskHttpCache.upsert_entry(mut cache: DiskHttpCache, entry: http_cache.CachedResponse, vary_hash: str, now_ms: u64) needs { std.sys.Fs } fails { DiskCacheError } {
+priv fn DiskHttpCache.upsert_entry(
+    mut cache: DiskHttpCache, entry: http_cache.CachedResponse, vary_key: http_cache.VaryKey, now_ms: u64,
+) needs { std.sys.Fs } fails { DiskCacheError } {
+    let key = match try DiskKey.from_vary_key(entry.url, vary_key) {
+        .Ok(k) => k
+        .Err(e) => fail .InvalidData("invalid cache key: ${e.message()}")
+    }
+    let vary_hash = key.vary_hash.clone()
+    let vary_pairs = vary_key.pairs()
     let old_rows = sql_query(mut cache.inner, "SELECT blob_hash, body_path FROM http_cache_entries WHERE url_key = ?1 AND vary_hash = ?2", [bsqlite.OwnedVal.text(entry.url), bsqlite.OwnedVal.text(vary_hash)])?
     let prev_blob: Option<(str, Option<str>)> = if old_rows.is_empty() { .None } else { .Some((cell_str(old_rows, 0u64, 0u64)?, cell_opt_str(old_rows, 0u64, 1u64)?)) }
     let blob_hash = blake3_hex(entry.body.view_of())
@@ -361,7 +487,7 @@ priv fn DiskHttpCache.upsert_entry(mut cache: DiskHttpCache, entry: http_cache.C
     cache.next_access_seq += 1u64
     let params: Vec<bsqlite.OwnedVal> = [
         bsqlite.OwnedVal.text(entry.url), bsqlite.OwnedVal.text(vary_hash), bsqlite.OwnedVal.Int(entry.status.to_i64()),
-        bsqlite.OwnedVal.blob(encode_pairs_pack(entry.headers).view_of()), bsqlite.OwnedVal.blob(encode_pairs_pack(entry.vary_values).view_of()),
+        bsqlite.OwnedVal.blob(encode_pairs_pack(entry.headers).view_of()), bsqlite.OwnedVal.blob(encode_pairs_pack(vary_pairs).view_of()),
         sql_opt_text(entry.etag), sql_opt_text(entry.last_modified), bsqlite.OwnedVal.Int(u64_to_sql_i64(now_ms)),
         sql_opt_u64(expires_ms), sql_opt_u64(swr_ms), bsqlite.OwnedVal.text(blob_hash), sql_opt_text(body_path), move inline_val,
         bsqlite.OwnedVal.Int(u64_to_sql_i64(entry.body.len())), bsqlite.OwnedVal.Int(u64_to_sql_i64(now_ms)), bsqlite.OwnedVal.Int(u64_to_sql_i64(cache.next_access_seq)),
@@ -389,7 +515,8 @@ pub fn DiskHttpCache.store_with_expires(
     if cache.config.max_bytes > 0u64 && body.len() > cache.config.max_bytes { return false }
     let entry = http_cache.build_cached_response(url, status, request_headers, response_headers, body, now_ms / 1000u64, expires_secs)
     if entry.vary_star { return false }
-    cache.upsert_entry(entry, compute_vary_hash(entry.vary_values), now_ms)?
+    let vary_key = entry.vary_key()
+    cache.upsert_entry(entry, vary_key, now_ms)?
     cache.evict_lru_to_budget()?
     true
 }
@@ -403,19 +530,20 @@ pub fn DiskHttpCache.lookup(
     if req_cc.no_store { return .Miss }
     let now_secs = now_ms / 1000u64
     for row in query_rows_for_url(mut cache.inner, url)? {
-        if !row_matches_vary(row.vary_values, request_headers) { continue }
-        let .Some(body) = load_row_body(cache.cache_dir, mut cache.hot_blobs, row) else {
-            delete_entry(mut cache, row.url_key, row.vary_hash, row.blob_hash, row.body_path)?
-            continue
-        }
+        if !row_matches_vary(row, request_headers) { continue }
+        let body = load_row_body(cache.cache_dir, mut cache.hot_blobs, row)?
+        let row_key = row.key.clone()
         let entry = reconstruct_cached_response(row, request_headers, body)
         match http_cache.evaluate_entry_freshness(entry, cache.config.is_shared, request_headers, now_secs) {
-            .Fresh(fe) => { cache.touch_entry(row.url_key, row.vary_hash, now_ms)?; return .Fresh(move fe) }
+            .Fresh(fe) => {
+                cache.touch_entry(row_key.url_key, row_key.vary_hash, now_ms)?
+                return .Fresh(move fe)
+            }
             .Stale { entry: se, conditional } => {
                 if !req_cc.no_cache && req_cc.max_age.is_none() && req_cc.min_fresh.is_none()
                     && se.can_serve_stale_while_revalidate(now_secs, cache.config.is_shared)
                 {
-                    cache.touch_entry(row.url_key, row.vary_hash, now_ms)?
+                    cache.touch_entry(row_key.url_key, row_key.vary_hash, now_ms)?
                     return .StaleWhileRevalidate { entry: move se, conditional }
                 }
                 return .Stale { entry: move se, conditional }
@@ -427,29 +555,43 @@ pub fn DiskHttpCache.lookup(
 }
 
 /// Merge a `304 Not Modified` response into the matching on-disk cached entry per RFC 9111 §4.3.4.
+/// Requires a matching `VaryKey` (and matching weak ETag when the 304 carries one); refuses `Vary: *`.
 pub fn DiskHttpCache.merge_not_modified(
     mut cache: DiskHttpCache, url: str, request_headers: Vec<(str, str)>, response_headers_304: Vec<(str, str)>, now_ms: u64,
 ) -> Option<http_cache.CachedResponse> needs { std.sys.Fs } fails { DiskCacheError } {
+    match try http_cache.VarySpec.parse(response_headers_304) {
+        .Ok(spec304) => if spec304.is_star() { return .None }
+        .Err(_) => return .None
+    }
     let rows = query_rows_for_url(mut cache.inner, url)?
     let etag_304 = http_cache.header_get(response_headers_304, "etag")
     let target: Option<u64> = .None
     for i in 0..rows.len() {
-        if etag_304 is .Some(nt) { if rows[i].etag is .Some(ot) && http_cache.etags_weak_match(ot, nt) { target = .Some(i); break } }
-        if row_matches_vary(rows[i].vary_values, request_headers) && target.is_none() { target = .Some(i) }
+        if !row_matches_vary(rows[i], request_headers) { continue }
+        if etag_304 is .Some(nt) {
+            let matched = match rows[i].etag {
+                .Some(ot) => http_cache.etags_weak_match(ot, nt)
+                .None => false
+            }
+            if !matched { continue }
+        }
+        target = .Some(i)
+        break
     }
     let .Some(idx) = target else { return .None }
     let old_row = rows[idx]
-    let .Some(body) = load_row_body(cache.cache_dir, mut cache.hot_blobs, old_row) else {
-        delete_entry(mut cache, old_row.url_key, old_row.vary_hash, old_row.blob_hash, old_row.body_path)?
-        return .None
-    }
+    let body = load_row_body(cache.cache_dir, mut cache.hot_blobs, old_row)?
     let updated = http_cache.merge_not_modified_entry(reconstruct_cached_response(old_row, request_headers, body), request_headers, response_headers_304, now_ms / 1000u64)
-    if updated.cache_control.no_store || updated.vary_star || (cache.config.is_shared && updated.cache_control.is_private) {
-        delete_entry(mut cache, old_row.url_key, old_row.vary_hash, old_row.blob_hash, old_row.body_path)?
+    if updated.vary_star { return .None }
+    if updated.cache_control.no_store || (cache.config.is_shared && updated.cache_control.is_private) {
+        delete_entry(mut cache, old_row.key.url_key, old_row.key.vary_hash, old_row.blob_hash, old_row.body_path)?
         return .Some(move updated)
     }
-    let new_vh = compute_vary_hash(updated.vary_values)
-    if new_vh != old_row.vary_hash { delete_entry(mut cache, old_row.url_key, old_row.vary_hash, old_row.blob_hash, old_row.body_path)? }
-    cache.upsert_entry(updated, new_vh, now_ms)?
+    let new_vary_key = updated.vary_key()
+    let new_vh = compute_vary_hash(new_vary_key.pairs())
+    if new_vh != old_row.key.vary_hash {
+        delete_entry(mut cache, old_row.key.url_key, old_row.key.vary_hash, old_row.blob_hash, old_row.body_path)?
+    }
+    cache.upsert_entry(updated, new_vary_key, now_ms)?
     .Some(move updated)
 }

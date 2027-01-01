@@ -529,3 +529,99 @@ test "seeded property: URL query encoders over supported code points" (seed: u64
     })
     rt.assert_all()
 }
+
+// ---------------------------------------------------------------------------
+// Typed DecoderState differential & Big5 pair regression
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+priv struct StreamCase {
+    enc: str
+    bytes: Vec<u8>
+    sizes: Vec<u64>
+    fatal: bool
+    ignore_bom: bool
+}
+
+priv fn run_decoder_case(c: StreamCase) -> Outcome {
+    let id = match EncodingId.parse_internal(c.enc) {
+        .Some(v) => v
+        .None => return Outcome { ok: false, err: "unknown encoding", text: "", pending: [], bom: false, cursor: Iso2022JpCursor.initial() }
+    }
+    let chunks = split_chunks(c.bytes, c.sizes)
+    let state = DecoderState.new(id, c.fatal, c.ignore_bom)
+    let text = ""
+    for chunk in chunks {
+        let t = try { state.decode(chunk, true)? } catch { e => return error_outcome(e) }
+        text.push(t)
+    }
+    let bom = state.state.bom_seen
+    let tail = try { state.finish()? } catch { e => return error_outcome(e) }
+    text.push(tail)
+    Outcome { ok: true, err: "", text, pending: state.state.pending.clone(), bom: bom, cursor: state.state.iso }
+}
+
+priv fn run_oneshot_final(c: StreamCase) -> Outcome {
+    run_oneshot(c.enc, c.bytes, c.fatal, c.ignore_bom, false)
+}
+
+@tag("pbt")
+test "seeded compare: typed DecoderState chunking matches one-shot streaming" (seed: u64) {
+    verify.compare<StreamCase, Outcome>(
+        verify.TrialOptions { name: "web_encoding_decoder_state_compare", seed, trials: 100u64, shrink_replays: 256u64 },
+        { mut t: std.Tape =>
+            let enc = encoding_choice(t.uint_span(0u64, 9u64))
+            let bytes = gen_encoding_input(mut t, enc)
+            let sizes = gen_chunk_sizes(mut t, bytes.len())
+            let fatal = t.bool()
+            let ignore_bom = t.bool()
+            StreamCase { enc: enc, bytes: bytes, sizes: sizes, fatal: fatal, ignore_bom: ignore_bom }
+        },
+        { c: StreamCase => run_decoder_case(c) },
+        { c: StreamCase => run_oneshot_final(c) },
+    )
+}
+
+@tag("pbt")
+test "seeded property: typed DecoderState Big5 byte pairs match direct decoder" (seed: u64) {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Sometimes, "big5_pair")
+    rt.expect(.Sometimes, "big5_special")
+    rt.expect(.Sometimes, "big5_invalid")
+    let p0: Vec<u8> = []
+    let valid_pair = try { decode_big5_stream([0xA1u8, 0x40u8], StreamOptions.default(), mut p0)? } catch { e => { let _ = decode_error_text(e); "" } }
+    assert valid_pair == "　"
+    rt.sometimes("big5_pair", true)
+    let p1: Vec<u8> = []
+    let special = try { decode_big5_stream([0x88u8, 0x62u8, 0x88u8, 0x64u8, 0x88u8, 0xA3u8, 0x88u8, 0xA5u8], StreamOptions.default(), mut p1)? } catch { e => { let _ = decode_error_text(e); "" } }
+    assert special == "\u{00CA}\u{0304}\u{00CA}\u{030C}\u{00EA}\u{0304}\u{00EA}\u{030C}"
+    rt.sometimes("big5_special", true)
+    let p2: Vec<u8> = []
+    let invalid = try { decode_big5_stream([0x81u8, 0x41u8], StreamOptions.default(), mut p2)? } catch { e => { let _ = decode_error_text(e); "" } }
+    assert invalid == "\u{FFFD}A"
+    rt.sometimes("big5_invalid", true)
+
+    verify.property(verify.TrialOptions { name: "web_encoding_decoder_big5_pairs", seed, trials: 120u64, shrink_replays: 128u64 }, { mut t =>
+        let b0 = t.uint_span(0x81u64, 0xFEu64).to_u8()
+        let b1 = if t.bool() { t.uint_span(0x40u64, 0x7Eu64).to_u8() } else { t.uint_span(0xA1u64, 0xFEu64).to_u8() }
+        let direct_p: Vec<u8> = []
+        let direct = match try decode_big5_stream([b0, b1], StreamOptions.default(), mut direct_p) {
+            .Ok(s) => s
+            .Err(_) => return false
+        }
+        let st = DecoderState.new(.Big5, false, false)
+        let first = match try st.decode([b0], true) {
+            .Ok(s) => s
+            .Err(_) => return false
+        }
+        if !first.is_empty() || st.state.pending != [b0] { return false }
+        let second = match try st.decode([b1], false) {
+            .Ok(s) => s
+            .Err(_) => return false
+        }
+        let combined = first
+        combined.push(second)
+        combined == direct && direct_p.is_empty() && st.state.pending.is_empty()
+    })
+    rt.assert_all()
+}

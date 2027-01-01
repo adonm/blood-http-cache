@@ -420,21 +420,20 @@ priv fn entry_matches_ref(entry: CachedResponse, r: RefEntry, now: u64) -> bool 
 priv fn ref_find_merge_target(
     entries: Vec<RefEntry>, url: str, req_headers: Vec<(str, str)>, etag304: Option<str>,
 ) -> Option<u64> {
-    let found: Option<u64> = .None
     let i = entries.len()
     while i > 0u64 {
         i -= 1u64
         if entries[i].url != url { continue }
+        if !ref_matches_vary(entries[i].vary_star, entries[i].vary_values, req_headers) { continue }
         if etag304 is .Some(nt) {
-            if entries[i].etag is .Some(ot) {
-                if ref_weak_eq(ot, nt) { return .Some(i) }
+            match entries[i].etag {
+                .Some(ot) => if !ref_weak_eq(ot, nt) { continue }
+                .None => continue
             }
         }
-        if found.is_none() && ref_matches_vary(entries[i].vary_star, entries[i].vary_values, req_headers) {
-            found = .Some(i)
-        }
+        return .Some(i)
     }
-    found
+    .None
 }
 
 priv fn ref_recompute_vary_values(old: Vec<(str, str)>, req_headers: Vec<(str, str)>) -> Vec<(str, str)> {
