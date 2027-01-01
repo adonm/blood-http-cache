@@ -104,3 +104,8 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             bandage audit --base "origin/${{ github.base_ref }}" --format github
           fi
+
+      - name: Parse-don't-validate ratchet
+        run: |
+          python3 scripts/audit_parse.py --self-test
+          python3 scripts/audit_parse.py --repos blood-http-cache=. --check
