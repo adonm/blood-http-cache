@@ -1,7 +1,7 @@
 {
   "blood-crypto": {
-    "all_raw_params": 454,
-    "bool_param_count": 13,
+    "all_raw_params": 453,
+    "bool_param_count": 0,
     "bool_validators": 0,
     "multi_bool_param_fns": 0,
     "nul_sentinel_literals": 0,
@@ -10,7 +10,7 @@
   },
   "blood-font": {
     "all_raw_params": 173,
-    "bool_param_count": 18,
+    "bool_param_count": 0,
     "bool_validators": 0,
     "multi_bool_param_fns": 0,
     "nul_sentinel_literals": 0,
@@ -37,18 +37,18 @@
   },
   "blood-wayland-shm": {
     "all_raw_params": 92,
-    "bool_param_count": 35,
+    "bool_param_count": 1,
     "bool_validators": 0,
-    "multi_bool_param_fns": 3,
+    "multi_bool_param_fns": 0,
     "nul_sentinel_literals": 0,
     "pub_bool_validators": 0,
     "raw_boundary_params": 29
   },
   "blood-webidl": {
     "all_raw_params": 141,
-    "bool_param_count": 19,
+    "bool_param_count": 5,
     "bool_validators": 0,
-    "multi_bool_param_fns": 1,
+    "multi_bool_param_fns": 0,
     "nul_sentinel_literals": 0,
     "pub_bool_validators": 0,
     "raw_boundary_params": 85
