@@ -37,10 +37,10 @@ priv fn run_oneshot(enc: str, bytes: Vec<u8>, fatal: bool, ignore_bom: bool, str
     let opts = StreamOptions { fatal, stream, ignore_bom, bom_seen: false }
     if enc == "iso-2022-jp" {
         let cursor = Iso2022JpCursor.initial()
-        let text = try { decode_iso_2022_jp_stream(mut cursor, bytes.clone(), opts)? } catch { e => return error_outcome(e) }
+        let text = try { decode_iso_2022_jp_stream(mut cursor, bytes, opts)? } catch { e => return error_outcome(e) }
         return Outcome { ok: true, err: "", text, pending: [], bom: false, cursor }
     }
-    let pair = try { decode_stream(enc, bytes.clone(), opts, mut pending)? } catch { e => return error_outcome(e) }
+    let pair = try { decode_stream(enc, bytes, opts, mut pending)? } catch { e => return error_outcome(e) }
     let (text, bom) = pair
     Outcome { ok: true, err: "", text, pending, bom, cursor: Iso2022JpCursor.initial() }
 }
@@ -231,8 +231,8 @@ test "seeded property: streaming decoders chunk-split parity and fatal error par
         let fatal = t.bool()
         let ignore_bom = t.bool()
 
-        let one_s = run_oneshot(enc, bytes.clone(), fatal, ignore_bom, true)
-        let split_s = run_chunks(enc, bytes.clone(), sizes.clone(), fatal, ignore_bom, false)
+        let one_s = run_oneshot(enc, bytes, fatal, ignore_bom, true)
+        let split_s = run_chunks(enc, bytes, sizes, fatal, ignore_bom, false)
         if !outcomes_match(one_s, split_s) { return false }
         if one_s.ok { rt.sometimes("stream_ok", true) } else { rt.sometimes("stream_fatal", true) }
         if one_s.pending.len() > 0u64 { rt.sometimes("pending_bytes", true) }
@@ -240,8 +240,8 @@ test "seeded property: streaming decoders chunk-split parity and fatal error par
             rt.sometimes("iso2022_cursor_noninitial", true)
         }
 
-        let one_f = run_oneshot(enc, bytes.clone(), fatal, ignore_bom, false)
-        let split_f = run_chunks(enc, bytes.clone(), sizes, fatal, ignore_bom, true)
+        let one_f = run_oneshot(enc, bytes, fatal, ignore_bom, false)
+        let split_f = run_chunks(enc, bytes, sizes, fatal, ignore_bom, true)
         if !outcomes_match(one_f, split_f) { return false }
         if split_f.ok && split_f.pending.is_empty() { rt.sometimes("chunked_final", true) }
         true
@@ -310,7 +310,7 @@ test "seeded property: arbitrary bytes across all encoding labels never trap" (s
         let bytes = t.bytes(256u64)
         let pending: Vec<u8> = []
         let pair = try {
-            decode_stream(id.clone(), bytes.clone(), StreamOptions.default(), mut pending)?
+            decode_stream(id, bytes, StreamOptions.default(), mut pending)?
         } catch { e => { let _ = decode_error_text(e); return false } }
         let (txt, _bom) = pair
         if !std.bytes.is_valid_utf8(txt) || !pending.is_empty() { return false }
@@ -322,7 +322,7 @@ test "seeded property: arbitrary bytes across all encoding labels never trap" (s
 
         let p2: Vec<u8> = []
         let fatal_opts = StreamOptions { fatal: true, stream: false, ignore_bom: false, bom_seen: false }
-        match try decode_stream(id, bytes.clone(), fatal_opts, mut p2) {
+        match try decode_stream(id, bytes, fatal_opts, mut p2) {
             .Ok(pair2) => {
                 let (txt2, _) = pair2
                 std.bytes.is_valid_utf8(txt2) && p2.is_empty()
@@ -462,7 +462,7 @@ test "seeded property: URL query encoders over supported code points" (seed: u64
                 return true
             }
             let cps: Vec<u32> = [cp]
-            let out = url_encode_query_gb18030(cps.clone(), special)
+            let out = url_encode_query_gb18030(cps, special)
             if url_encode_query_codepoints(cps, "gb18030", special) != .Some(out.clone()) { return false }
             if !ascii_only(out) { return false }
             let .Some(bs) = decode_encoder_output(out.clone(), special) else { return false }
@@ -477,7 +477,7 @@ test "seeded property: URL query encoders over supported code points" (seed: u64
                 && cp != 0x0102u32 && cp != 0x0145u32 && cp != 0x2011u32 && cp != 0x20ADu32
                 && cp != 0x10000u32
             let cps: Vec<u32> = [cp]
-            let out = url_encode_query_gbk(cps.clone(), special)
+            let out = url_encode_query_gbk(cps, special)
             if url_encode_query_codepoints(cps, "gbk", special) != .Some(out.clone()) { return false }
             if !ascii_only(out) { return false }
             if !in_two_byte {
@@ -493,7 +493,7 @@ test "seeded property: URL query encoders over supported code points" (seed: u64
             rt.sometimes("big5", true)
             let cp = big5_cps[t.uint_span(0u64, big5_cps.len() - 1u64)]
             let cps: Vec<u32> = [cp]
-            let out = url_encode_query_big5(cps.clone(), special)
+            let out = url_encode_query_big5(cps, special)
             if url_encode_query_codepoints(cps, "big5", special) != .Some(out.clone()) { return false }
             if !ascii_only(out) { return false }
             let .Some(bs) = decode_encoder_output(out.clone(), special) else { return false }
@@ -511,8 +511,8 @@ test "seeded property: URL query encoders over supported code points" (seed: u64
             let n = t.uint_span(1u64, 4u64)
             let cps: Vec<u32> = Vec.with_capacity(n)
             for _ in 0..n { cps.push(iso_cps[t.uint_span(0u64, iso_cps.len() - 1u64)]) }
-            let out = url_encode_query_iso2022(cps.clone(), special)
-            if url_encode_query_codepoints(cps.clone(), "iso-2022-jp", special) != .Some(out.clone()) { return false }
+            let out = url_encode_query_iso2022(cps, special)
+            if url_encode_query_codepoints(cps, "iso-2022-jp", special) != .Some(out.clone()) { return false }
             if !ascii_only(out) { return false }
             let .Some(bs) = decode_encoder_output(out, special) else { return false }
             let cursor = Iso2022JpCursor.initial()
@@ -549,7 +549,7 @@ priv fn run_decoder_case(c: StreamCase) -> Outcome {
         .None => return Outcome { ok: false, err: "unknown encoding", text: "", pending: [], bom: false, cursor: Iso2022JpCursor.initial() }
     }
     let chunks = split_chunks(c.bytes, c.sizes)
-    let state = DecoderState.new(id, c.fatal, c.ignore_bom)
+    let state = DecoderState.new(id, DecoderOptions { fatal: c.fatal, ignore_bom: c.ignore_bom })
     let text = ""
     for chunk in chunks {
         let t = try { state.decode(chunk, true)? } catch { e => return error_outcome(e) }
@@ -609,7 +609,7 @@ test "seeded property: typed DecoderState Big5 byte pairs match direct decoder" 
             .Ok(s) => s
             .Err(_) => return false
         }
-        let st = DecoderState.new(.Big5, false, false)
+        let st = DecoderState.new(.Big5, DecoderOptions.default())
         let first = match try st.decode([b0], true) {
             .Ok(s) => s
             .Err(_) => return false

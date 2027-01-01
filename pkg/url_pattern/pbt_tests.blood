@@ -157,9 +157,9 @@ test "seeded property: url_pattern from_init/parse roundtrip, match consistency,
         let base_path = if t.bool() { "/2026/index.html" } else { "/subsection/2026/guide.html" }
         let base = "https://${base_host}${base_path}"
         let rel = "post-${t.uint_span(0u64, 999u64)}.html"
-        let expected_url = try { std.url.resolve(base.clone(), rel.clone())? } catch { e => { let _ = std.text.show(e); return false } }
+        let expected_url = try { std.url.resolve(base, rel)? } catch { e => { let _ = std.text.show(e); return false } }
         let expected = expected_url.href()
-        let p_rel = try { UrlPattern.parse(rel.clone(), .Some(base.clone()))? } catch { e => { let _ = e.message(); return false } }
+        let p_rel = try { UrlPattern.parse(rel, .Some(base.clone()))? } catch { e => { let _ = e.message(); return false } }
         let p_abs = try { UrlPattern.parse(expected.clone(), .None)? } catch { e => { let _ = e.message(); return false } }
         if p_rel.protocol() != p_abs.protocol() || p_rel.hostname() != p_abs.hostname()
             || p_rel.port() != p_abs.port() || p_rel.pathname() != p_abs.pathname() { return false }

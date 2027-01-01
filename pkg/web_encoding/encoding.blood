@@ -52,13 +52,25 @@ pub struct DecoderState {
     pub state: StreamState = StreamState {}
 }
 
-pub fn DecoderState.new(encoding: EncodingId, fatal: bool, ignore_bom: bool) -> DecoderState {
-    DecoderState { encoding, fatal, ignore_bom }
+/// Options for constructing a stateful streaming decoder.
+@derive(Copy, Eq, Show)
+pub struct DecoderOptions {
+    pub fatal: bool = false
+    pub ignore_bom: bool = false
 }
 
-pub fn DecoderState.from_label(label: str, fatal: bool, ignore_bom: bool) -> DecoderState fails { DecodeError } {
+/// Default non-fatal decoder options.
+pub fn DecoderOptions.default() -> DecoderOptions {
+    DecoderOptions {}
+}
+
+pub fn DecoderState.new(encoding: EncodingId, options: DecoderOptions) -> DecoderState {
+    DecoderState { encoding, fatal: options.fatal, ignore_bom: options.ignore_bom }
+}
+
+pub fn DecoderState.from_label(label: str, options: DecoderOptions) -> DecoderState fails { DecodeError } {
     let .Some(encoding) = EncodingId.parse(label) else { fail .Fatal("The encoding label provided ('$label') is invalid.") }
-    DecoderState { encoding, fatal, ignore_bom }
+    DecoderState { encoding, fatal: options.fatal, ignore_bom: options.ignore_bom }
 }
 
 pub fn DecoderState.reset(mut s: DecoderState) { s.state = StreamState {} }

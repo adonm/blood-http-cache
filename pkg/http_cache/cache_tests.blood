@@ -566,8 +566,8 @@ test "seeded property: generated HttpCache operation sequences match reference m
                 let body = "body-${t.uint_span(0u64, 99999u64)}"
                 let resp = build_resp_headers(spec, vary_hdr, etag, last_modified, response_age)
                 let stored = cache.store_with_expires(
-                    method, url, status, req.headers.clone(), resp,
-                    std.bytes.of_str(body.clone()), now, expires_secs,
+                    method, url, status, req.headers, resp,
+                    std.bytes.of_str(body), now, expires_secs,
                 )
                 let expected = ref_storable(shared, method, status, req.no_store, spec, expires_secs)
                 if stored != expected { return false }

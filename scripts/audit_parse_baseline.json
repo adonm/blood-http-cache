@@ -19,7 +19,7 @@
   },
   "blood-http-cache": {
     "all_raw_params": 197,
-    "bool_param_count": 58,
+    "bool_param_count": 54,
     "bool_validators": 0,
     "multi_bool_param_fns": 0,
     "nul_sentinel_literals": 0,
@@ -29,7 +29,7 @@
   "blood-sandbox-ipc": {
     "all_raw_params": 40,
     "bool_param_count": 3,
-    "bool_validators": 2,
+    "bool_validators": 0,
     "multi_bool_param_fns": 0,
     "nul_sentinel_literals": 1,
     "pub_bool_validators": 0,
@@ -38,10 +38,10 @@
   "blood-wayland-shm": {
     "all_raw_params": 92,
     "bool_param_count": 35,
-    "bool_validators": 1,
+    "bool_validators": 0,
     "multi_bool_param_fns": 3,
     "nul_sentinel_literals": 0,
-    "pub_bool_validators": 1,
+    "pub_bool_validators": 0,
     "raw_boundary_params": 29
   },
   "blood-webidl": {

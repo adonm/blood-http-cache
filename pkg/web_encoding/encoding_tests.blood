@@ -155,18 +155,18 @@ test "EncodingId.parse and DecoderState persist streaming state across chunks" {
     assert EncodingId.Utf8.canonical_name() == "UTF-8" && EncodingId.ShiftJis.canonical_name() == "Shift_JIS" && EncodingId.Big5.canonical_name() == "Big5"
     assert EncodingId.Windows1252.is_single_byte() && !EncodingId.Utf8.is_single_byte()
 
-    let st = DecoderState.new(.Utf8, false, false)
+    let st = DecoderState.new(.Utf8, DecoderOptions.default())
     let first = st.decode([0xEFu8, 0xBBu8, 0xBFu8, 'H', 0xC3u8], true)?
     assert first == "H" && st.state.bom_seen && st.state.pending == [0xC3u8]
     let second = st.decode([0xA9u8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8], false)?
     assert second == "é😀" && !st.state.bom_seen && st.state.pending.is_empty()
 
-    let b5 = DecoderState.new(.Big5, false, false)
+    let b5 = DecoderState.new(.Big5, DecoderOptions.default())
     assert b5.decode([0xA1u8], true)? == ""
     assert b5.state.pending == [0xA1u8]
     assert b5.decode([0x40u8, 0xA4u8, 0x40u8], false)? == "　一"
 
-    let iso = DecoderState.new(.Iso2022Jp, false, false)
+    let iso = DecoderState.new(.Iso2022Jp, DecoderOptions.default())
     assert iso.decode([0x1Bu8, 0x24u8], true)? == ""
     assert iso.state.iso != Iso2022JpCursor.initial()
     assert iso.decode([0x42u8, 0x24u8, 0x33u8, 0x1Bu8, 0x28u8, 0x42u8], false)? == "あ"
