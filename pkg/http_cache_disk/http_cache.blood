@@ -108,7 +108,7 @@ pub struct DiskCacheStats {
     pub inline_entries: u64
 }
 
-@derive(Eq, Show, std.Json, bind.Pack)
+@derive(Eq, Show, std.Json)
 priv struct StoredPair { key: str = "", value: str = "" }
 
 priv struct CacheIndexRow {
@@ -164,29 +164,23 @@ priv fn blob_rel_path(blob_hash: str) -> str {
 }
 
 priv fn encode_pairs_pack(pairs: Vec<(str, str)>) -> buf<u8> {
-    let items: Vec<StoredPair> = Vec.with_capacity(pairs.len())
-    for (k, v) in pairs { items.push(StoredPair { key: k.clone(), value: v.clone() }) }
     let out = std.buf.new<u8>()
-    bind.Pack.pack(items, mut out)
-    out
-}
-
-priv fn pairs_to_tuples(items: Vec<StoredPair>) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = Vec.with_capacity(items.len())
-    for item in items { out.push((item.key.clone(), item.value.clone())) }
+    bind.Pack.pack(pairs, mut out)
     out
 }
 
 priv fn decode_pairs_pack(raw: [u8]) -> Vec<(str, str)> fails { DiskCacheError } {
     let r = try { bind.reader(raw)? } catch { _ => fail .InvalidData("cache headers pack payload exceeds limit") }
-    let items = try { bind.Pack.unpack<Vec<StoredPair>>(raw, mut r)? } catch { _ => fail .InvalidData("corrupt cache headers pack bytes") }
+    let items = try { bind.Pack.unpack<Vec<(str, str)>>(raw, mut r)? } catch { _ => fail .InvalidData("corrupt cache headers pack bytes") }
     try { bind.finished(raw, r)? } catch { _ => fail .InvalidData("trailing bytes in cache headers pack") }
-    pairs_to_tuples(items)
+    items
 }
 
 priv fn decode_pairs_legacy_json(raw: str) -> Vec<(str, str)> fails { DiskCacheError } {
     let items = try { std.json.decode<Vec<StoredPair>>(raw)? } catch { e => fail .InvalidData("corrupt cache headers JSON: ${std.text.show(e)}") }
-    pairs_to_tuples(items)
+    let out: Vec<(str, str)> = Vec.with_capacity(items.len())
+    for item in items { out.push((item.key.clone(), item.value.clone())) }
+    out
 }
 
 priv fn cell_pairs(rows: bsqlite.RowSet, row: u64, col: u64) -> Vec<(str, str)> fails { DiskCacheError } {
