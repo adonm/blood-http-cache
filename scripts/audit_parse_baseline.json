@@ -1,0 +1,56 @@
+{
+  "blood-crypto": {
+    "all_raw_params": 454,
+    "bool_param_count": 13,
+    "bool_validators": 0,
+    "multi_bool_param_fns": 0,
+    "nul_sentinel_literals": 0,
+    "pub_bool_validators": 0,
+    "raw_boundary_params": 296
+  },
+  "blood-font": {
+    "all_raw_params": 173,
+    "bool_param_count": 18,
+    "bool_validators": 0,
+    "multi_bool_param_fns": 0,
+    "nul_sentinel_literals": 0,
+    "pub_bool_validators": 0,
+    "raw_boundary_params": 40
+  },
+  "blood-http-cache": {
+    "all_raw_params": 197,
+    "bool_param_count": 58,
+    "bool_validators": 0,
+    "multi_bool_param_fns": 0,
+    "nul_sentinel_literals": 0,
+    "pub_bool_validators": 0,
+    "raw_boundary_params": 93
+  },
+  "blood-sandbox-ipc": {
+    "all_raw_params": 40,
+    "bool_param_count": 3,
+    "bool_validators": 2,
+    "multi_bool_param_fns": 0,
+    "nul_sentinel_literals": 1,
+    "pub_bool_validators": 0,
+    "raw_boundary_params": 32
+  },
+  "blood-wayland-shm": {
+    "all_raw_params": 92,
+    "bool_param_count": 35,
+    "bool_validators": 1,
+    "multi_bool_param_fns": 3,
+    "nul_sentinel_literals": 0,
+    "pub_bool_validators": 1,
+    "raw_boundary_params": 29
+  },
+  "blood-webidl": {
+    "all_raw_params": 141,
+    "bool_param_count": 19,
+    "bool_validators": 0,
+    "multi_bool_param_fns": 1,
+    "nul_sentinel_literals": 0,
+    "pub_bool_validators": 0,
+    "raw_boundary_params": 85
+  }
+}
