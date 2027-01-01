@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: "0.0.28"
+  BLOOD_VERSION: "0.0.30"
   BANDAGE_VERSION: "0.3.2"
 
 jobs:

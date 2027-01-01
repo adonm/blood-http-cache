@@ -1,6 +1,6 @@
 # blood-http-cache
 
-Pure-Blood web & HTTP infrastructure monorepo targeting Blood `0.0.28`.
+Pure-Blood web & HTTP infrastructure monorepo targeting Blood `0.0.30`.
 
 Provides RFC 9111 HTTP caching (in-memory and persistent `bsqlite` + BLAKE3 blob disk cache), WHATWG `URLPattern` routing/matching, and WHATWG Encoding Standard charset sniffing & decoding.
 
