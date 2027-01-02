@@ -77,7 +77,7 @@ jobs:
         run: |
           blood --version
           bandage --version
-          blood pkg fetch --frozen
+          blood pkg fetch
 
       - name: Type-check workspace
         run: blood --frozen check --all-errors

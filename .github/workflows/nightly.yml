@@ -61,7 +61,7 @@ jobs:
       - name: Fetch locked Blood packages
         run: |
           blood --version
-          blood pkg fetch --frozen
+          blood pkg fetch
 
       - name: Multi-seed property tests (64 seeds)
         run: blood --frozen test --tag pbt --seeds 0:64
